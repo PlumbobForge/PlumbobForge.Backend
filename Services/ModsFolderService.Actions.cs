@@ -139,7 +139,7 @@ public partial class ModsFolderService
         return true;
     }
 
-    // Renames a Mods file, keeping its extension and ".disabled".
+    // Renames a Mods file, keeping its extension and ".disabled" or ".merged".
     public async Task<bool> RenameItemAsync(long itemId, string newBaseName)
     {
         var meta = await _db.EveryMetaEntity.FirstOrDefaultAsync(m => m.Id == itemId && m.IsModsItem);
@@ -148,7 +148,7 @@ public partial class ModsFolderService
 
         string ext = Path.GetExtension(ModsResourceCfg.StripDisabled(meta.CompleteFileName));
         if (clean.EndsWith(ext, StringComparison.OrdinalIgnoreCase)) clean = clean[..^ext.Length];
-        string suffix = ModsResourceCfg.IsDisabledName(meta.CompleteFileName) ? ModsResourceCfg.DisabledSuffix : string.Empty;
+        string suffix = ModsResourceCfg.StateSuffixOf(meta.CompleteFileName);
         string target = Path.Combine(Path.GetDirectoryName(meta.CompleteFileName)!, clean + ext + suffix);
         if (string.Equals(target, meta.CompleteFileName, StringComparison.Ordinal)) return true;
         if (!string.Equals(target, meta.CompleteFileName, StringComparison.OrdinalIgnoreCase) && NameTaken(target)) return false;
@@ -504,14 +504,13 @@ public partial class ModsFolderService
         }
     }
 
-    // A free file name in dir, "name (2).package" style; a turned-off copy of the name counts as taken.
+    // A free file name in dir, "name (2).package" style; a turned-off or merged copy of the name counts as taken.
     private static string FreeName(string dir, string fileName)
     {
-        bool disabled = ModsResourceCfg.IsDisabledName(fileName);
         string plain = ModsResourceCfg.StripDisabled(fileName);
         string stem = Path.GetFileNameWithoutExtension(plain);
         string ext = Path.GetExtension(plain);
-        string suffix = disabled ? ModsResourceCfg.DisabledSuffix : string.Empty;
+        string suffix = ModsResourceCfg.StateSuffixOf(fileName);
         string candidate = Path.Combine(dir, plain + suffix);
         for (int n = 2; NameTaken(candidate); n++)
             candidate = Path.Combine(dir, $"{stem} ({n}){ext}{suffix}");
@@ -521,7 +520,8 @@ public partial class ModsFolderService
     private static bool NameTaken(string path)
     {
         string plain = ModsResourceCfg.StripDisabled(path);
-        return File.Exists(plain) || File.Exists(plain + ModsResourceCfg.DisabledSuffix) || Directory.Exists(plain);
+        return File.Exists(plain) || File.Exists(plain + ModsResourceCfg.DisabledSuffix) ||
+               File.Exists(plain + ModsResourceCfg.MergedSuffix) || Directory.Exists(plain);
     }
 
     private static string? CleanName(string? name)

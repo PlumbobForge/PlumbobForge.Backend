@@ -30,6 +30,9 @@ public sealed class ModsResourceCfg
     private static readonly Regex HiderFile = new(@"^coll_0x[0-9a-f]{16}_hider\.package$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     public const string CustomIconsFileName = "PlumbobForge_CustomIcons.package";
     public const string DisabledSuffix = ".disabled";
+    // A file whose content PlumbobForge merged into its creator's bundle in Mods/Cache/ModsByCreator. It counts as on;
+    // the suffix only keeps the game from loading it twice.
+    public const string MergedSuffix = ".merged";
 
     private ModsResourceCfg(string modsDir)
     {
@@ -76,7 +79,16 @@ public sealed class ModsResourceCfg
 
     public static bool IsDisabledName(string name) => name.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase);
 
-    public static string StripDisabled(string name) => IsDisabledName(name) ? name[..^DisabledSuffix.Length] : name;
+    public static bool IsMergedName(string name) => name.EndsWith(MergedSuffix, StringComparison.OrdinalIgnoreCase);
+
+    // The name without ".disabled" or ".merged".
+    public static string StripDisabled(string name) =>
+        IsDisabledName(name) ? name[..^DisabledSuffix.Length] :
+        IsMergedName(name) ? name[..^MergedSuffix.Length] : name;
+
+    // ".disabled", ".merged" or nothing: the part of the name that only records the file's state.
+    public static string StateSuffixOf(string name) =>
+        IsDisabledName(name) ? DisabledSuffix : IsMergedName(name) ? MergedSuffix : string.Empty;
 
     // The priority the game loads this file at, or null when no PackedFile line matches. A disabled file is
     // matched as if it were on, so turning it back on is known to load it.

@@ -33,6 +33,8 @@ public class PlumbobForgeOptions
     public bool ModsOnly { get; set; } = false;
     // Existing users are asked once after updating whether to turn Mods folder support on.
     public bool HasAnsweredModsSupport { get; set; } = false;
+    // Library storage: merge each creator folder of the Mods folder (e.g. Mods/Packages/Arro) into its own cache bundle.
+    public bool MergeModsByCreator { get; set; } = false;
     public bool AutoRebuildStaticCache { get; set; } = false;
     public bool EnableAutoScan { get; set; } = true;
     // Off by default: deleting compositorCache/simCompositorCache makes the game rebuild textures while it runs (stutter).
