@@ -25,6 +25,8 @@ namespace PlumbobForge.Backend.Services
         private const ushort FOF_ALLOWUNDO = 0x0040;
         private const ushort FOF_NOCONFIRMATION = 0x0010;
         private const ushort FOF_SILENT = 0x0004;
+        // Without it Windows shows its own "File In Use" box with Try Again, over and over; callers report the failure.
+        private const ushort FOF_NOERRORUI = 0x0400;
 
         public static bool SendToRecycleBin(string path)
         {
@@ -38,7 +40,7 @@ namespace PlumbobForge.Backend.Services
                     wFunc = FO_DELETE,
                     // pFrom must be double null-terminated
                     pFrom = path + '\0' + '\0',
-                    fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT
+                    fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
                 };
 
                 int result = SHFileOperation(ref shf);

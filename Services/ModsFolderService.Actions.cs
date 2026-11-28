@@ -16,9 +16,23 @@ namespace PlumbobForge.Backend.Services;
 // matches what the game sees.
 public partial class ModsFolderService
 {
-    public enum SkipReason { Missing, Sims3Pack, LibraryOnly, Part, DisabledObjects, NameTaken, Failed }
+    public enum SkipReason { Missing, Sims3Pack, LibraryOnly, Part, DisabledObjects, NameTaken, Failed, InUseGame, InUseApp, InUseOther }
 
-    public sealed record Skipped(string FileName, SkipReason Reason);
+    // HeldBy: the program that has the file open, for InUseOther.
+    public sealed record Skipped(string FileName, SkipReason Reason, string? HeldBy = null);
+
+    // A file that could not be moved or deleted: says who has it open when Windows can tell, instead of guessing.
+    private static Skipped FailedFor(string fileName, string path)
+    {
+        var holder = FileHolders.Describe(path);
+        return holder.Kind switch
+        {
+            FileHolders.Kind.Game => new Skipped(fileName, SkipReason.InUseGame),
+            FileHolders.Kind.ThisApp => new Skipped(fileName, SkipReason.InUseApp),
+            FileHolders.Kind.Other => new Skipped(fileName, SkipReason.InUseOther, holder.Name),
+            _ => new Skipped(fileName, SkipReason.Failed)
+        };
+    }
 
     public sealed record ActionResult(int Done, IReadOnlyList<Skipped> Skipped)
     {
@@ -162,7 +176,7 @@ public partial class ModsFolderService
         {
             if (File.Exists(meta.CompleteFileName) && !RecycleBinHelper.SendToRecycleBin(meta.CompleteFileName))
             {
-                skipped.Add(new Skipped(meta.FileName, SkipReason.Failed));
+                skipped.Add(FailedFor(meta.FileName, meta.CompleteFileName));
                 continue;
             }
             _db.MetaEntities.Remove(meta);
@@ -202,7 +216,7 @@ public partial class ModsFolderService
                     catch (Exception ex)
                     {
                         AppLogger.LogError($"Could not move Mods file {meta.CompleteFileName}", ex, "ModsFolderService");
-                        skipped.Add(new Skipped(meta.FileName, SkipReason.Failed));
+                        skipped.Add(FailedFor(meta.FileName, meta.CompleteFileName));
                         continue;
                     }
                     meta.CompleteFileName = target;
@@ -367,7 +381,7 @@ public partial class ModsFolderService
             catch (Exception ex)
             {
                 AppLogger.LogError($"Could not move Mods file {meta.CompleteFileName} into a set", ex, "ModsFolderService");
-                skipped.Add(new Skipped(meta.FileName, SkipReason.Failed));
+                skipped.Add(FailedFor(meta.FileName, meta.CompleteFileName));
             }
             finally
             {
