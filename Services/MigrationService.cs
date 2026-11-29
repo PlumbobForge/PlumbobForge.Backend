@@ -368,7 +368,9 @@ public class MigrationService
                 foreach (var dir in Directory.GetDirectories(sims3CacheDir))
                 {
                     string dirName = Path.GetFileName(dir);
-                    if (!dirName.Equals("Config", StringComparison.OrdinalIgnoreCase))
+                    // Mods files merged per creator: SyncToSims3Async puts them back before it removes their bundles.
+                    if (!dirName.Equals("Config", StringComparison.OrdinalIgnoreCase) &&
+                        !dirName.Equals(ModsFolderService.ModsByCreatorFolderName, StringComparison.OrdinalIgnoreCase))
                     {
                         try { WritableFile.DeleteDirectory(dir); } catch { }
                     }

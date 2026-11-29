@@ -63,16 +63,18 @@ public partial class ModsFolderService
         return new ApplyResult(changed, failed);
     }
 
-    // Turning Mods folder support off: files a configuration held off go back on, files the user turned off stay off.
-    // After this PlumbobForge leaves the Mods folder alone. Returns the files that could not be renamed.
+    // Turning Mods folder support off: files a configuration held off go back on, files the user turned off stay off,
+    // and merged files load on their own again. After this PlumbobForge leaves the Mods folder alone. Returns the files
+    // that could not be renamed.
     public async Task<ApplyResult> ReleaseConfigurationHoldsAsync(CancellationToken ct = default)
     {
+        var unmerged = await UnmergeAllAsync(ct);
         await ScanLock.WaitAsync(ct);
         try
         {
             var items = await _db.EveryMetaEntity.Where(m => m.IsModsItem && m.Enabled).ToListAsync(ct);
-            int changed = 0;
-            var failed = new List<string>();
+            int changed = unmerged.Changed;
+            var failed = new List<string>(unmerged.Failed);
             foreach (var meta in items.Where(m => ModsResourceCfg.IsDisabledName(m.CompleteFileName)))
             {
                 if (TryRenameOnOff(meta, true)) changed++;
@@ -117,7 +119,8 @@ public partial class ModsFolderService
     private bool TryRenameOnOff(MetaEntity meta, bool on)
     {
         string current = meta.CompleteFileName;
-        string target = on ? ModsResourceCfg.StripDisabled(current) : current + ModsResourceCfg.DisabledSuffix;
+        // A merged file that goes off loses ".merged" too; its creator's bundle is rebuilt without it.
+        string target = on ? ModsResourceCfg.StripDisabled(current) : ModsResourceCfg.StripDisabled(current) + ModsResourceCfg.DisabledSuffix;
         try
         {
             if (!File.Exists(current) || File.Exists(target))

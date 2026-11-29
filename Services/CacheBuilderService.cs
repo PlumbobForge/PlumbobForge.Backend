@@ -19,7 +19,7 @@ using S3ForgeTools.Utils.Logging;
 
 namespace PlumbobForge.Backend.Services;
 
-public class CacheBuilderService
+public partial class CacheBuilderService
 {
     private static readonly ILog log = LogManager.GetLogger(nameof(CacheBuilderService));
     private static readonly byte[] ColonSpaceBytes = [(byte)':', (byte)' '];
@@ -166,6 +166,17 @@ public class CacheBuilderService
                 }
             }
 
+            // Mods files merged per creator (or put back when the setting is off), after the configuration is applied.
+            var modsByCreatorLines = new List<(int Priority, string Line)>();
+            try
+            {
+                modsByCreatorLines = await SyncModsByCreatorAsync(onProgress);
+            }
+            catch (Exception ex)
+            {
+                onProgress?.Invoke($"Could not merge the Mods folder per creator: {ex.Message}");
+            }
+
             // Mods-only storage: no library or vault, so there is nothing else to build.
             if (modsOnly) return;
 
@@ -195,7 +206,7 @@ public class CacheBuilderService
                 foreach (var dir in Directory.GetDirectories(sims3CacheDir))
                 {
                     string dirName = Path.GetFileName(dir);
-                    if (!dirName.Equals("Config", StringComparison.OrdinalIgnoreCase) &&
+                    if (!dirName.Equals("Config", StringComparison.OrdinalIgnoreCase) && !IsModsByCreatorFolder(dirName) &&
                         SetPriorities.PriorityOfFolder(dirName, StaticCacheFolderName) == null)
                     {
                         try { WritableFile.DeleteDirectory(dir); } catch { }
@@ -223,6 +234,7 @@ public class CacheBuilderService
                     staticLines.Add((priority, $"PackedFile \"../{name}/*.package\""));
                     staticLines.Add((priority, $"PackedFile \"../{name}/*/*.package\""));
                 }
+                staticLines.AddRange(modsByCreatorLines);
                 resourceCfgChanged = WriteResourceCfgIfChanged(configResourceCfgStatic, SetPriorities.BuildResourceCfg(staticLines));
             }
             else
@@ -238,6 +250,7 @@ public class CacheBuilderService
                     .Select(GetSetFolderName)
                     .ToHashSet(StringComparer.OrdinalIgnoreCase);
                 allSetFolderNames.Add("Config");
+                allSetFolderNames.Add(ModsFolderService.ModsByCreatorFolderName);
 
                 // Items the configuration includes or excludes on their own live in their own small cache.
                 try
@@ -296,6 +309,8 @@ public class CacheBuilderService
                     lines.Add((priority, $"PackedFile \"../{name}/*/*.package\""));
                     AddNonPackageTargets(Path.Combine(path, "NonPackageItems.txt"), targetFilesToSync);
                 }
+                // Mods files merged per creator load at the priority Mods/Resource.cfg gives them.
+                lines.AddRange(modsByCreatorLines);
                 resourceCfgChanged = WriteResourceCfgIfChanged(configResourceCfg, SetPriorities.BuildResourceCfg(lines));
             }
             else
@@ -966,7 +981,7 @@ public class CacheBuilderService
                 foreach (var dir in Directory.GetDirectories(sims3CacheDir))
                 {
                     string dirName = Path.GetFileName(dir);
-                    if (dirName.Equals("Config", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (dirName.Equals("Config", StringComparison.OrdinalIgnoreCase) || IsModsByCreatorFolder(dirName)) continue;
                     if (SetPriorities.PriorityOfFolder(dirName, StaticCacheFolderName) is int priority && groups.ContainsKey(priority)) continue;
                     try { WritableFile.DeleteDirectory(dir); } catch { }
                 }
@@ -1334,6 +1349,12 @@ public class CacheBuilderService
     private PreparedItem? PrepareItem(MetaEntity item, MergeContext ctx)
     {
         string filePath = item.CompleteFileName;
+        // A Mods file has no library copy; a library file of the same name would be another mod.
+        if (!File.Exists(filePath) && item.IsModsItem)
+        {
+            SafeAddSkippedFile(ctx.SkippedFiles, item.FileName, "File not found on disk");
+            return null;
+        }
         if (!File.Exists(filePath))
         {
             var fallback = Path.Combine(_options.ManagedPackageFolderPath, item.FileName);
