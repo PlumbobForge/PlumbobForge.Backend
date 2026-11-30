@@ -239,12 +239,8 @@ public class CcOptimizerService
 {
     private const uint Vpxy = 0x736884F1u;
     private const uint Casp = 0x034AEECBu;
-    private const uint Objd = 0x319E4F1Du;
     private const uint Txtc = 0x033A1435u;
     private const uint Mlod = 0x01D10F34u;
-
-    // All objects of a package at once (colour variants share meshes).
-    public static readonly TGI_Key AllObjects = new(Objd, uint.MaxValue, ulong.MaxValue);
 
     private readonly AppDbContext _db;
     private readonly PackageInspectorService _inspector;
@@ -261,10 +257,14 @@ public class CcOptimizerService
 
     // casPart: one CAS part or OBJD; null for the whole package.
     // game: the game's own packages, for objects whose model is the game's (preview only; the optimizer leaves it out).
-    public static CcAnalysis Analyse(PackageInspection inspection, TGI_Key? casPart = null, CancellationToken ct = default, GameResources? game = null)
+    public static CcAnalysis Analyse(PackageInspection inspection, TGI_Key? casPart = null, CancellationToken ct = default, GameResources? game = null) =>
+        Analyse(inspection, casPart is { } key ? new[] { key } : null, ct, game);
+
+    // keys: one CAS part, or the objects that share their meshes; null for the whole package.
+    public static CcAnalysis Analyse(PackageInspection inspection, IReadOnlyCollection<TGI_Key>? keys, CancellationToken ct = default, GameResources? game = null)
     {
         if (game != null) inspection.Game = game;
-        var analysis = AnalyseCore(inspection, casPart, ct, game);
+        var analysis = AnalyseCore(inspection, keys, ct, game);
         if (inspection.Originals.Count > 0) MeasureStored(inspection, analysis);
         return analysis;
     }
@@ -296,8 +296,9 @@ public class CcOptimizerService
         }
     }
 
-    private static CcAnalysis AnalyseCore(PackageInspection inspection, TGI_Key? casPart, CancellationToken ct, GameResources? game)
+    private static CcAnalysis AnalyseCore(PackageInspection inspection, IReadOnlyCollection<TGI_Key>? wantedKeys, CancellationToken ct, GameResources? game)
     {
+        TGI_Key? casPart = wantedKeys is { Count: > 0 } ? wantedKeys.First() : null;
         if (casPart is { Type: Sims3ResourceTypes.CatalogTerrainPaintBrush } paintKey
             && inspection.Resources.FirstOrDefault(r => r.Key == paintKey) is { } paint)
         {
@@ -308,7 +309,7 @@ public class CcOptimizerService
             && !inspection.Resources.Any(r => r.Key.Type == GeomMesh.ResourceType)
             && inspection.Resources.Any(r => MeshStatsReader.HasObjectModel(r.Key.Type))))
         {
-            return AnalyseObject(inspection, casPart == AllObjects ? null : casPart, ct, game);
+            return AnalyseObject(inspection, casPart == null ? null : wantedKeys, ct, game);
         }
 
         var warnings = new List<string>();
@@ -427,11 +428,12 @@ public class CcOptimizerService
     }
 
     // Objects: OBJD -> OBJK -> MODL -> MLOD. Shadows are skipped.
-    private static CcAnalysis AnalyseObject(PackageInspection inspection, TGI_Key? objdKey, CancellationToken ct, GameResources? game)
+    private static CcAnalysis AnalyseObject(PackageInspection inspection, IReadOnlyCollection<TGI_Key>? objdKeys, CancellationToken ct, GameResources? game)
     {
         var warnings = new List<string>();
+        var wanted = objdKeys?.ToHashSet();
         // Objects, and wall and floor patterns (their sample tile).
-        var objds = inspection.Resources.Where(r => MeshStatsReader.HasObjectModel(r.Key.Type) && (objdKey == null || r.Key == objdKey)).ToList();
+        var objds = inspection.Resources.Where(r => MeshStatsReader.HasObjectModel(r.Key.Type) && (wanted == null || wanted.Contains(r.Key))).ToList();
 
         InspectedResource? InPackage(TGI_Key key, int part) =>
             inspection.Resources.FirstOrDefault(r => r.Key == key && r.PartIndex == part) ?? inspection.Resources.FirstOrDefault(r => r.Key == key);
@@ -680,27 +682,58 @@ public class CcOptimizerService
         return Group(inspection, byPart);
     }
 
-    // Reduces and saves the item, always starting from the original.
-    public async Task<CcOptimizeResult> OptimizeAsync(long itemId, TGI_Key? casPart, Action<CcAnalysis, CcOptimizePlan> configure, CancellationToken ct = default)
+    // One thing to optimize in a package: a CAS part, or the objects that share their meshes.
+    public sealed class Job
+    {
+        public required IReadOnlyCollection<TGI_Key> Keys { get; init; }
+        public required Action<CcAnalysis, CcOptimizePlan> Configure { get; init; }
+        // Filled when the job could not be worked out; the others are saved without it.
+        public Exception? Error { get; internal set; }
+    }
+
+    // Reduces and saves several things of one package, writing it once. Always starts from the originals.
+    public async Task OptimizeAsync(long itemId, IReadOnlyList<Job> jobs, IProgress<int>? progress = null, CancellationToken ct = default)
     {
         List<PartEdits> edits;
-        CcOptimizeResult result;
         var changes = new List<MeshBackupStore.Change>();
         using (var inspection = await _inspector.InspectAsync(itemId, ct))
         {
-            (edits, result) = await Task.Run(() =>
+            edits = await Task.Run(() =>
             {
                 inspection.UseOriginals(MeshBackupStore.ValidOriginals(itemId, inspection));
-                var analysis = Analyse(inspection, casPart, ct);
-                var plan = CcOptimizePlan.SuggestedFor(analysis);
-                configure(analysis, plan);
-                var e = BuildEdits(inspection, analysis, plan, out var r);
-                return (DropUnchanged(inspection, e, changes), r);
+                // Where two jobs change the same resource (CAS parts sharing a mesh), the later one counts.
+                var byPart = new Dictionary<int, Dictionary<TGI_Key, ResourceEdit>>();
+                for (int n = 0; n < jobs.Count; n++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    progress?.Report(n);
+                    var job = jobs[n];
+                    try
+                    {
+                        var analysis = Analyse(inspection, job.Keys, ct);
+                        var plan = CcOptimizePlan.SuggestedFor(analysis);
+                        job.Configure(analysis, plan);
+                        foreach (var part in BuildEdits(inspection, analysis, plan, out _))
+                        {
+                            if (!byPart.TryGetValue(part.PartIndex, out var kept)) byPart[part.PartIndex] = kept = new();
+                            foreach (var edit in part.Edits) kept[edit.Key] = edit;
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        job.Error = ex;
+                    }
+                }
+                var all = Group(inspection, byPart.ToDictionary(p => p.Key, p => p.Value.Values.ToList()));
+                return DropUnchanged(inspection, all, changes);
             }, ct);
         }
         await SaveAsync(itemId, edits);
         MeshBackupStore.Record(itemId, changes);
-        return result;
     }
 
     public static List<PartEdits> BuildRestore(long itemId, PackageInspection inspection, IReadOnlyCollection<(int Part, TGI_Key Key)>? which, List<MeshBackupStore.Change> changes)

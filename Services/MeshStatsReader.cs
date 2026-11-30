@@ -15,6 +15,9 @@ public sealed record MeshStats(IReadOnlyList<MeshLod> Lods, bool HasExternalMesh
 {
     public static readonly MeshStats None = new(Array.Empty<MeshLod>(), false);
 
+    // Objects: the resources in the package that hold the meshes. Objects with one in common are changed together.
+    public IReadOnlyList<TGI_Key> MeshKeys { get; init; } = Array.Empty<TGI_Key>();
+
     public bool HasData => Lods.Count > 0;
     public int Triangles => Lods.Count == 0 ? 0 : Lods[0].Triangles;
     public int Vertices => Lods.Count == 0 ? 0 : Lods[0].Vertices;
@@ -172,6 +175,7 @@ public static class MeshStatsReader
             var modlKeys = ObjectModelKeys(type, objd, read, out bool external);
 
             var levels = new SortedDictionary<int, MeshLod>();
+            var meshKeys = new HashSet<TGI_Key>();
             void AddLevel(int level, MeshLod lod) =>
                 levels[level] = levels.TryGetValue(level, out var had) ? new MeshLod(had.Triangles + lod.Triangles, had.Vertices + lod.Vertices) : lod;
 
@@ -203,17 +207,20 @@ public static class MeshStatsReader
                     {
                         if (mlodKey.Type != Mlod || !seen.Add((mlodKey, -1))) continue;
                         if (!TryReadCached(mlodKey, read, cache, TryReadMlod, out var lod, out bool missing)) { external |= missing; continue; }
+                        meshKeys.Add(mlodKey);
                         AddLevel(entry.Level, lod);
                     }
                     else if (rcol.ChunkIndex(entry.ModelRef) is var chunk and >= 0 && rcol.TagOf(chunk) == "MLOD" && seen.Add((modlKey, chunk)))
                     {
-                        if (TryCountMlodChunk(rcol.Chunks[chunk], out var lod)) AddLevel(entry.Level, lod);
+                        if (!TryCountMlodChunk(rcol.Chunks[chunk], out var lod)) continue;
+                        meshKeys.Add(modlKey);
+                        AddLevel(entry.Level, lod);
                     }
                 }
             }
             var lods = levels.Values.ToList();
             lods.RemoveAll(l => l.Triangles <= 0);
-            return lods.Count == 0 && !external ? MeshStats.None : new MeshStats(lods, external);
+            return lods.Count == 0 && !external ? MeshStats.None : new MeshStats(lods, external) { MeshKeys = meshKeys.ToList() };
         }
         catch (Exception)
         {

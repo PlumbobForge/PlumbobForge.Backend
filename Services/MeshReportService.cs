@@ -31,6 +31,9 @@ public sealed class MeshReportRow
     /// <summary>The item's smallest thumbnail as stored in the package, when it has one.</summary>
     public byte[]? Thumbnail { get; set; }
 
+    // Objects of one package with the same group share meshes (colour variants), so the optimizer changes them together.
+    public int MeshGroup { get; init; }
+
     public int Triangles { get; init; }
     public int Vertices { get; init; }
     public int LodCount { get; init; }
@@ -80,10 +83,37 @@ public class MeshReportService
         }
     }
 
+    // Numbers the objects so that any two sharing a mesh resource get the same number.
+    private static Dictionary<InspectedObject, int> GroupByMesh(PackageInspection inspection)
+    {
+        var objects = inspection.Objects.Where(o => o.Kind != InspectedObjectKind.Cas && o.Mesh is { HasData: true }).ToList();
+        var parent = Enumerable.Range(0, objects.Count).ToArray();
+        int Root(int i)
+        {
+            while (parent[i] != i) i = parent[i] = parent[parent[i]];
+            return i;
+        }
+
+        var owner = new Dictionary<TGI_Key, int>();
+        for (int i = 0; i < objects.Count; i++)
+        {
+            // Without a known mesh resource, the object is told apart by its own key.
+            var keys = objects[i].Mesh!.MeshKeys.Append(objects[i].Resource.Key);
+            foreach (var key in keys)
+            {
+                if (owner.TryAdd(key, i)) continue;
+                int a = Root(owner[key]), b = Root(i);
+                if (a != b) parent[Math.Max(a, b)] = Math.Min(a, b);
+            }
+        }
+        return Enumerable.Range(0, objects.Count).ToDictionary(i => objects[i], Root);
+    }
+
     // Returns how many objects use a mesh from another package (and so have no row).
     private static int CollectRows(MetaEntity meta, PackageInspection inspection, ISet<(long, TGI_Key)> disabled, Action<MeshReportRow> add)
     {
         int external = 0;
+        var groups = GroupByMesh(inspection);
         foreach (var obj in inspection.Objects)
         {
             var mesh = obj.Mesh;
@@ -112,6 +142,7 @@ public class MeshReportService
                 IsOff = disabled.Contains((meta.Id, obj.Resource.Key)),
                 ResourceKey = obj.Resource.Key,
                 Thumbnail = ReadThumbnail(inspection, obj),
+                MeshGroup = groups.GetValueOrDefault(obj),
                 Triangles = mesh.Triangles,
                 Vertices = mesh.Vertices,
                 LodCount = mesh.Lods.Count,
