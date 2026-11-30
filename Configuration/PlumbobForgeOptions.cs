@@ -40,6 +40,8 @@ public class PlumbobForgeOptions
     public bool OptimizeTextures { get; set; } = false;
     // Accessibility: a set or Mods folder lists the items of its sub-sets or sub-folders too, so one click shows them all.
     public bool ShowSubfolderItems { get; set; } = false;
+    // Accessibility: the title bar button rebuilds and never starts the game (Library mode).
+    public bool RebuildWithoutPlaying { get; set; } = false;
     // Accessibility: how the sidebar shows sets and Mods folders the active configuration leaves out:
     // "Dimmed" (default), "CrossedOut" (crossed out and dimmed, the look before 1.1.8) or "None" (like the others).
     public string DisabledSetLook { get; set; } = "Dimmed";
